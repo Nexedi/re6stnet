@@ -675,7 +675,9 @@ class TunnelManager(BaseTunnelManager):
         self._read_sock, self.write_sock = socket.socketpair(
             socket.AF_UNIX, socket.SOCK_DGRAM)
         utils.setCloexec(self._read_sock)
+        # Time of the last attempt to bootstrap, or 0 if we're connected.
         self._disconnected = 0
+        self._bootstrap_delay = 0
         self._distant_peers = []
         self._iface_to_prefix = {}
         self._iface_list = iface_list
@@ -936,13 +938,16 @@ class TunnelManager(BaseTunnelManager):
                 self._disconnected = 0
                 # Be ready to receive any message from the registry.
                 self.sendto(registry, None)
-            # Do not bootstrap too often, especially if we are several
-            # nodes to try.
-            elif self._disconnected < time.time():
+            # Do not bootstrap too often, especially if several nodes are
+            # trying. The delay depends on the current number of peers,
+            # because old routes can remain for some time after we lose the
+            # connection to the network.
+            elif self._disconnected + self.timeout * (1 + int(
+                    self._bootstrap_delay * (len(peers) + 1))) < time.time():
                 logging.info("No route to registry (%u peers, %u distant)",
                              len(peers), len(distant_peers))
-                self._disconnected = time.time() + self.timeout * (
-                    1 + random.randint(0, len(peers)))
+                self._disconnected = time.time()
+                self._bootstrap_delay = random.random()
                 distant_peers = None
                 if peers:
                     # We aren't the only disconnected node
@@ -957,7 +962,7 @@ class TunnelManager(BaseTunnelManager):
                         count -= self._makeTunnel(*peer)
                         if not count:
                             return
-        elif len(distant_peers) < count or 0 < self._disconnected < time.time():
+        elif len(distant_peers) < count or self._disconnected:
             return True
         if distant_peers:
             if count and not self._served:
